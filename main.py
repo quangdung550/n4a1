@@ -38,6 +38,7 @@ STORAGE_GUILD_IDS = [
     1562340146865508443,
 ]
 CHANNEL_LIMIT = 450
+ACCESS_ROLE_NAME = "Xem-Kenh"  # role do /caprole cấp
 MEMBER_DB_PATH = "members.sqlite3"
 SCAN_DELAY = 0.15
 
@@ -80,6 +81,13 @@ CREATE TABLE IF NOT EXISTS message_logs (
     source_message_id INTEGER PRIMARY KEY,
     target_channel_id INTEGER NOT NULL,
     target_message_id INTEGER NOT NULL
+)
+""")
+db_member.execute("""
+CREATE TABLE IF NOT EXISTS access_roles (
+    guild_id INTEGER NOT NULL,
+    role_id INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, role_id)
 )
 """)
 db_member.commit()
@@ -327,6 +335,13 @@ async def create_member_channel(row):
         overwrites[owner] = discord.PermissionOverwrite(
             view_channel=True, send_messages=True, read_message_history=True, embed_links=True, attach_files=True,
         )
+
+    # Cho các role đã cấp bằng /caprole xem kênh mới
+    saved = db_member.execute("SELECT role_id FROM access_roles WHERE guild_id = ?", (guild.id,)).fetchall()
+    for item in saved:
+        role = guild.get_role(item["role_id"])
+        if role is not None:
+            overwrites[role] = discord.PermissionOverwrite(view_channel=True, read_message_history=True)
 
     channel = await guild.create_text_channel(
         name=make_channel_name(row),
@@ -590,6 +605,55 @@ async def guide(interaction: discord.Interaction):
 
     if not found:
         await interaction.followup.send("Không tìm thấy server nào.", ephemeral=True)
+
+@bot.tree.command(name="caprole", description="Cấp role xem tất cả kênh ở các server lưu trữ.")
+@app_commands.describe(user="Người được cấp role")
+@owner_only()
+async def caprole(interaction: discord.Interaction, user: discord.User):
+    await interaction.response.send_message(
+        "⏳ Đang cấp quyền, có thể mất khá lâu. Xong bot sẽ nhắn riêng cho bạn.", ephemeral=True
+    )
+
+    report = []
+    for guild in get_storage_guilds():
+        try:
+            role = discord.utils.get(guild.roles, name=ACCESS_ROLE_NAME)
+            if role is None:
+                role = await guild.create_role(name=ACCESS_ROLE_NAME, reason=f"/caprole bởi {interaction.user.id}")
+            elif role.is_default() or role.managed or role >= guild.me.top_role:
+                report.append(f"{guild.name}: ❌ bot không quản lý được role này")
+                continue
+
+            db_member.execute("INSERT OR IGNORE INTO access_roles VALUES (?, ?)", (guild.id, role.id))
+            db_member.commit()
+
+            failed = 0
+            for channel in guild.channels:
+                overwrite = channel.overwrites_for(role)
+                if overwrite.view_channel and overwrite.read_message_history:
+                    continue
+                overwrite.update(view_channel=True, read_message_history=True)
+                try:
+                    await channel.set_permissions(role, overwrite=overwrite)
+                except discord.HTTPException:
+                    failed += 1
+
+            member = guild.get_member(user.id)
+            if member is None:
+                status = "người dùng chưa vào server"
+            else:
+                await member.add_roles(role)
+                status = "đã gán role"
+            report.append(f"{guild.name}: ✅ {status}, {failed} kênh lỗi")
+        except discord.HTTPException:
+            logger.exception("Lỗi /caprole ở server %s", guild.id)
+            report.append(f"{guild.name}: ❌ lỗi, kiểm tra quyền Manage Roles")
+
+    text = "\n".join(report) or "Không tìm thấy server lưu trữ nào."
+    try:
+        await interaction.user.send(text[:2000])
+    except discord.HTTPException:
+        logger.info("Kết quả /caprole:\n%s", text)
 
 # ==================================================
 # CÁC SỰ KIỆN (EVENTS)
