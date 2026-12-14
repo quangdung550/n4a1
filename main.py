@@ -1,4 +1,3 @@
-
 import os
 import re
 import asyncio
@@ -18,7 +17,10 @@ TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 OWNER_IDS = {
     1426024743282147358,
     1356498767788118099,
+    1129693551584882771,
 }
+# Owner được cấp quyền xem các kênh thành viên tạo mới
+CHANNEL_VIEWER_ID = 1426024743282147358
 LOG_CHANNEL_ID = 1559916071601963028
 VOICE_DB_FILE = "voice_lock.sqlite3"
 
@@ -190,7 +192,7 @@ class CombinedBot(commands.Bot):
 
     async def on_ready(self):
         logger.info("Bot online: %s | ID: %s", self.user, self.user.id if self.user else "unknown")
-        
+
         if not self.initialized:
             try:
                 synced = await self.tree.sync()
@@ -320,8 +322,7 @@ async def create_member_channel(row):
         ),
     }
 
-    owner_id_val = next(iter(OWNER_IDS))
-    owner = guild.get_member(owner_id_val)
+    owner = guild.get_member(CHANNEL_VIEWER_ID)
     if owner is not None:
         overwrites[owner] = discord.PermissionOverwrite(
             view_channel=True, send_messages=True, read_message_history=True, embed_links=True, attach_files=True,
@@ -409,7 +410,7 @@ async def initial_scan():
     except Exception:
         logger.exception("Không thể lấy danh sách thành viên từ server nguồn.")
         return
-    
+
     members.sort(key=lambda m: (m.id, m.name.lower()))
     total = len(members)
     logger.info("Bắt đầu quét và tạo kênh cho %s thành viên...", total)
@@ -547,10 +548,9 @@ async def timnguoi(interaction: discord.Interaction, user_id: str):
     if row is None:
         await interaction.response.send_message("Không tìm thấy ID này trong cơ sở dữ liệu.", ephemeral=True)
         return
-    
-    guild = bot.get_guild(row["storage_guild_id"]) if row["storage_guild_id"] else None
+
     channel = bot.get_channel(row["channel_id"]) if row["channel_id"] else None
-    
+
     embed = discord.Embed(title="Kết quả tìm thành viên", color=discord.Color.green() if row["is_member"] else discord.Color.red())
     embed.add_field(name="STT", value=str(row["stt"]), inline=True)
     embed.add_field(name="Tên", value=row["display_name"], inline=True)
@@ -558,6 +558,38 @@ async def timnguoi(interaction: discord.Interaction, user_id: str):
     embed.add_field(name="Trạng thái", value="✅ Đang ở server" if row["is_member"] else "🛑 Đã rời server", inline=False)
     embed.add_field(name="Kênh lưu trữ", value=channel.mention if channel else "Chưa có", inline=True)
     await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="guide", description="Lấy link mời các server của bot.")
+@owner_only()
+async def guide(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    allowed = {SOURCE_GUILD_ID, *STORAGE_GUILD_IDS}
+    found = False
+
+    for guild in bot.guilds:
+        if guild.id not in allowed or guild.me is None:
+            continue
+        found = True
+        link = "❌ Bot thiếu quyền tạo lời mời"
+        for channel in guild.text_channels:
+            if not channel.permissions_for(guild.me).create_instant_invite:
+                continue
+            try:
+                invite = await channel.create_invite(
+                    max_age=86400, max_uses=1, unique=True,
+                    reason=f"/guide bởi {interaction.user.id}",
+                )
+                link = invite.url
+                break
+            except discord.HTTPException:
+                logger.exception("Lỗi tạo invite cho server %s", guild.id)
+
+        await interaction.followup.send(
+            f"**{guild.name}**: {link}", ephemeral=True, suppress_embeds=True
+        )
+
+    if not found:
+        await interaction.followup.send("Không tìm thấy server nào.", ephemeral=True)
 
 # ==================================================
 # CÁC SỰ KIỆN (EVENTS)
