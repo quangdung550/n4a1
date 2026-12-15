@@ -110,6 +110,23 @@ async def av(interaction: discord.Interaction, anh: discord.Attachment):
     await interaction.followup.send("✅ Đã đổi avatar.")
 
 
+@bot.tree.command(name="cs", description="Sửa tin nhắn của bot trong kênh này.")
+@app_commands.describe(id="ID tin nhắn cần sửa", noi_dung="Nội dung mới")
+@owner_only()
+async def cs(interaction: discord.Interaction, id: str, noi_dung: app_commands.Range[str, 1, 2000]):
+    await interaction.response.defer(ephemeral=True)
+    try:
+        message = await interaction.channel.fetch_message(int(id.strip()))
+    except (ValueError, discord.NotFound):
+        await interaction.followup.send("❌ Không tìm thấy tin nhắn trong kênh này.")
+        return
+    if message.author.id != bot.user.id:
+        await interaction.followup.send("❌ Bot chỉ sửa được tin nhắn do chính nó gửi.")
+        return
+    await message.edit(content=noi_dung, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.followup.send("✅ Đã sửa.")
+
+
 @bot.tree.error
 async def on_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     if isinstance(error, app_commands.CheckFailure):
